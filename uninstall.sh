@@ -1,26 +1,27 @@
 #!/bin/bash
 
 if [ "$EUID" -ne 0 ]; then
-  echo "[!] Por favor, executa o desinstalador com sudo: sudo ./uninstall.sh"
+  echo "[!] Executa com sudo: sudo ./uninstall.sh"
   exit 1
 fi
 
 echo "===================================================="
-echo " Desinstalador do Gestor Visual de Firewall (UFW)   "
+echo " Desinstalador UFW System Tray v2.0 (Python / GTK3) "
 echo "===================================================="
 
-echo "[1/4] A remover os scripts do sistema..."
-rm -f /usr/local/bin/modo-fw /usr/local/bin/fw-indicador /usr/local/bin/fw-toggle
+echo "[1/4] A encerrar processo e remover arranque automático..."
+pkill -f "/usr/local/bin/ufw-tray" 2>/dev/null
+rm -f /etc/xdg/autostart/ufw-tray.desktop
 
-echo "[2/4] A remover o atalho simbólico (/usr/bin/modo-fw)..."
-rm -f /usr/bin/modo-fw
+echo "[2/4] A remover binário e atalho simbólico..."
+rm -f /usr/local/bin/ufw-tray /usr/bin/ufw-tray
 
-echo "[3/4] A remover a regra de permissão no sudoers..."
-rm -f /etc/sudoers.d/modo-fw
+echo "[3/4] A remover regras sudoers..."
+rm -f /etc/sudoers.d/ufw-tray
 
-echo "[4/4] A limpar configurações, estado persistente e temporários..."
+echo "[4/4] A limpar configurações e estado persistente..."
 rm -rf /var/lib/modo-fw
-rm -f /etc/modo-fw.conf /tmp/fw-estado /tmp/fw-timer.pid /tmp/fw-expira
+rm -f /etc/modo-fw.conf
 
 echo "----------------------------------------------------"
 read -p "Desejas desativar a firewall UFW também? (s/N): " RESP
@@ -32,5 +33,6 @@ else
 fi
 
 echo "===================================================="
-echo " [+] Desinstalação concluída com sucesso!           "
+echo " [+] Desinstalação v2.0 concluída com sucesso!      "
 echo "===================================================="
+
