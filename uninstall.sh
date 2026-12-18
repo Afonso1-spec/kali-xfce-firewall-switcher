@@ -22,7 +22,7 @@ echo "[3/4] A remover a regra de permissão no sudoers..."
 rm -f /etc/sudoers.d/modo-fw
 
 echo "[4/4] A limpar ficheiros temporários de estado..."
-rm -f /tmp/fw-estado /etc/modo-fw.conf
+rm -f /tmp/fw-estado /tmp/fw-timer.pid /tmp/fw-expira /etc/modo-fw.conf
 
 echo "----------------------------------------------------"
 read -p "Desejas desativar a firewall UFW também? (s/N): " RESP

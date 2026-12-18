@@ -16,13 +16,14 @@ echo "[1/6] A instalar dependências (ufw, libnotify, sons)..."
 apt update -qq && apt install -y ufw libnotify-bin sound-theme-freedesktop sox libsox-fmt-all > /dev/null
 
 echo "[2/6] A criar ficheiro de configuração (/etc/modo-fw.conf)..."
-if [ ! -f /etc/modo-fw.conf ]; then
-  cat << 'CONF' > /etc/modo-fw.conf
+cat << 'CONF' > /etc/modo-fw.conf
 # Portas abertas no Modo Híbrido (separadas por espaço)
-# Exemplo: PORTAS_HIBRIDO="4444/tcp 8080/tcp 80/tcp 9001/tcp"
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
+
+# Tempo máximo (em minutos) no Modo Teste antes de voltar ao Modo Seguro automaticamente.
+# Define como 0 para desativar o temporizador.
+TEMPO_TESTE_MIN=30
 CONF
-fi
 
 echo "[3/6] A criar o script principal (/usr/local/bin/modo-fw)..."
 cat << 'SCRIPT' > /usr/local/bin/modo-fw
@@ -33,12 +34,21 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-# Carrega portas personalizadas ou usa padrão
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
+TEMPO_TESTE_MIN=30
 [ -f /etc/modo-fw.conf ] && source /etc/modo-fw.conf
+
+cancelar_timer() {
+  if [ -f /tmp/fw-timer.pid ]; then
+    OLD_PID=$(cat /tmp/fw-timer.pid)
+    kill "$OLD_PID" 2>/dev/null
+    rm -f /tmp/fw-timer.pid /tmp/fw-expira
+  fi
+}
 
 case "$1" in
   seguro)
+    cancelar_timer
     ufw --force reset > /dev/null
     ufw default deny incoming > /dev/null
     ufw default allow outgoing > /dev/null
@@ -48,6 +58,7 @@ case "$1" in
     ;;
 
   hibrido)
+    cancelar_timer
     ufw --force reset > /dev/null
     ufw default deny incoming > /dev/null
     ufw default allow outgoing > /dev/null
@@ -60,13 +71,38 @@ case "$1" in
     ;;
     
   teste)
+    cancelar_timer
     ufw disable > /dev/null
     echo "teste" > /tmp/fw-estado
     echo "[!] Firewall: MODO TESTE (Totalmente desativada)."
+
+    if [ "$TEMPO_TESTE_MIN" -gt 0 ] 2>/dev/null; then
+      SEGUNDOS=$((TEMPO_TESTE_MIN * 60))
+      date -d "+$TEMPO_TESTE_MIN minutes" +"%H:%M" > /tmp/fw-expira
+      (
+        sleep "$SEGUNDOS"
+        if [ "$(cat /tmp/fw-estado 2>/dev/null)" = "teste" ]; then
+          /usr/local/bin/modo-fw seguro > /dev/null
+          USUARIO_ATIVO=$(who | awk '{print $1}' | head -n 1)
+          if [ -n "$USUARIO_ATIVO" ]; then
+            USER_ID=$(id -u "$USUARIO_ATIVO")
+            sudo -u "$USUARIO_ATIVO" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_ID/bus" \
+              notify-send -u normal -i security-high "🛡️ Firewall: AUTO-RESTAURADA" "Tempo limite (${TEMPO_TESTE_MIN}m) atingido. Modo Seguro ativado."
+            sudo -u "$USUARIO_ATIVO" XDG_RUNTIME_DIR="/run/user/$USER_ID" \
+              paplay /usr/share/sounds/freedesktop/stereo/complete.oga >/dev/null 2>&1 &
+          fi
+        fi
+      ) >/dev/null 2>&1 &
+      echo $! > /tmp/fw-timer.pid
+      echo "[i] Temporizador ativo: volta ao Modo Seguro em $TEMPO_TESTE_MIN minutos."
+    fi
     ;;
     
   status)
     ufw status verbose
+    if [ -f /tmp/fw-expira ]; then
+      echo "Temporizador ativo: restauração automática às $(cat /tmp/fw-expira)"
+    fi
     ;;
     
   *)
@@ -101,8 +137,14 @@ case "$ESTADO" in
     echo "<tool>Modo Híbrido: Portas abertas [$PORTAS_HIBRIDO] (Clica para Modo Teste)</tool>"
     ;;
   teste)
-    echo "<txt><span foreground='#e74c3c' weight='bold'>⚠️ TESTE</span></txt>"
-    echo "<tool>Modo Teste: Firewall desligada (Clica para Modo Seguro)</tool>"
+    if [ -f /tmp/fw-expira ]; then
+      EXPIRA=$(cat /tmp/fw-expira)
+      echo "<txt><span foreground='#e74c3c' weight='bold'>⚠️ TESTE ($EXPIRA)</span></txt>"
+      echo "<tool>Modo Teste: Firewall desligada até às $EXPIRA (Clica para Modo Seguro)</tool>"
+    else
+      echo "<txt><span foreground='#e74c3c' weight='bold'>⚠️ TESTE</span></txt>"
+      echo "<tool>Modo Teste: Firewall desligada (Clica para Modo Seguro)</tool>"
+    fi
     ;;
 esac
 
@@ -114,6 +156,7 @@ cat << 'TOG' > /usr/local/bin/fw-toggle
 #!/bin/bash
 
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
+TEMPO_TESTE_MIN=30
 [ -f /etc/modo-fw.conf ] && source /etc/modo-fw.conf
 
 SOM_SEGURO="/usr/share/sounds/freedesktop/stereo/complete.oga"
@@ -144,7 +187,11 @@ case "$ESTADO" in
     ;;
   hibrido)
     sudo /usr/local/bin/modo-fw teste
-    notify-send -u critical -i security-low "⚠️ Firewall: MODO TESTE" "Proteção totalmente desativada."
+    if [ "$TEMPO_TESTE_MIN" -gt 0 ] 2>/dev/null; then
+      notify-send -u critical -i security-low "⚠️ Firewall: MODO TESTE" "Desativada por ${TEMPO_TESTE_MIN} min (volta ao Modo Seguro automaticamente)."
+    else
+      notify-send -u critical -i security-low "⚠️ Firewall: MODO TESTE" "Proteção totalmente desativada."
+    fi
     tocar_som "$SOM_TESTE"
     ;;
   teste)
@@ -166,5 +213,5 @@ chmod 0440 /etc/sudoers.d/modo-fw
 
 echo "===================================================="
 echo " [+] Instalação concluída com sucesso! "
-echo " Edita /etc/modo-fw.conf para personalizar portas."
+echo " Edita /etc/modo-fw.conf para portas e temporizador."
 echo "===================================================="
