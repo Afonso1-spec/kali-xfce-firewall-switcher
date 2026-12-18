@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import re
 import sys
 import shutil
 import threading
@@ -20,6 +21,7 @@ from gi.repository import Gtk, GLib
 CONF_FILE = "/etc/modo-fw.conf"
 ESTADO_DIR = "/var/lib/modo-fw"
 ESTADO_FILE = os.path.join(ESTADO_DIR, "estado")
+UFW_BIN = "/usr/sbin/ufw" if os.path.exists("/usr/sbin/ufw") else "/sbin/ufw"
 
 SONS = {
     "seguro": "/usr/share/sounds/freedesktop/stereo/complete.oga",
@@ -27,73 +29,104 @@ SONS = {
     "teste": "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga",
 }
 
+PORTA_REGEX = re.compile(r"^(\d{1,5})(?:/(tcp|udp))?$")
+
+def validar_porta(token):
+    """Valida estritamente formato porta/protocolo e intervalo 1-65535."""
+    match = PORTA_REGEX.match(token)
+    if not match:
+        return None
+    num = int(match.group(1))
+    proto = match.group(2)
+    if 1 <= num <= 65535:
+        return f"{num}/{proto}" if proto else str(num)
+    return None
 
 def ler_config():
-    config = {"PORTAS_HIBRIDO": "4444/tcp 8080/tcp", "TEMPO_TESTE_MIN": 30}
-    if os.path.exists(CONF_FILE):
-        with open(CONF_FILE, "r", encoding="utf-8") as f:
-            for linha in f:
-                linha = linha.strip()
-                if not linha or linha.startswith("#") or "=" not in linha:
-                    continue
-                chave, valor = linha.split("=", 1)
-                valor = valor.strip().strip('"').strip("'")
-                if chave == "PORTAS_HIBRIDO":
-                    config["PORTAS_HIBRIDO"] = valor
-                elif chave == "TEMPO_TESTE_MIN" and valor.isdigit():
-                    config["TEMPO_TESTE_MIN"] = int(valor)
+    config = {"PORTAS_HIBRIDO": ["4444/tcp", "8080/tcp"], "TEMPO_TESTE_MIN": 30}
+    if not os.path.exists(CONF_FILE) or os.path.islink(CONF_FILE):
+        return config
+
+    with open(CONF_FILE, "r", encoding="utf-8") as f:
+        for linha in f:
+            linha = linha.strip()
+            if not linha or linha.startswith("#") or "=" not in linha:
+                continue
+            chave, valor = linha.split("=", 1)
+            chave = chave.strip()
+            valor = valor.strip().strip('"').strip("'")
+
+            if chave == "PORTAS_HIBRIDO":
+                portas_validas = []
+                for token in valor.split():
+                    p = validar_porta(token)
+                    if p:
+                        portas_validas.append(p)
+                config["PORTAS_HIBRIDO"] = portas_validas
+
+            elif chave == "TEMPO_TESTE_MIN" and valor.isdigit():
+                minutos = int(valor)
+                if 0 <= minutos <= 1440:
+                    config["TEMPO_TESTE_MIN"] = minutos
     return config
 
-
 def ler_estado():
-    if os.path.exists(ESTADO_FILE):
+    if os.path.exists(ESTADO_FILE) and not os.path.islink(ESTADO_FILE):
         with open(ESTADO_FILE, "r", encoding="utf-8") as f:
             est = f.read().strip()
             if est in ("seguro", "hibrido", "teste"):
                 return est
     return "seguro"
 
+def escrever_estado_seguro(modo):
+    os.makedirs(ESTADO_DIR, mode=0o755, exist_ok=True)
+    if os.path.islink(ESTADO_FILE):
+        os.unlink(ESTADO_FILE)
+    tmp_file = f"{ESTADO_FILE}.tmp"
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        f.write(f"{modo}\n")
+    os.chmod(tmp_file, 0o644)
+    os.replace(tmp_file, ESTADO_FILE)
 
 def aplicar_ufw_root(modo):
     if os.geteuid() != 0:
         print("[!] Este comando exige privilégios de root (sudo).")
         sys.exit(1)
 
-    os.makedirs(ESTADO_DIR, exist_ok=True)
+    if not os.path.exists(UFW_BIN):
+        print("[!] Binário UFW não encontrado em /usr/sbin/ufw.")
+        sys.exit(1)
+
     cfg = ler_config()
 
     def run_ufw(args):
-        subprocess.run(["ufw"] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([UFW_BIN] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
     if modo == "seguro":
         run_ufw(["--force", "reset"])
         run_ufw(["default", "deny", "incoming"])
         run_ufw(["default", "allow", "outgoing"])
         run_ufw(["--force", "enable"])
-        with open(ESTADO_FILE, "w", encoding="utf-8") as f:
-            f.write("seguro\n")
+        escrever_estado_seguro("seguro")
         print("[+] Firewall: MODO SEGURO ativado.")
 
     elif modo == "hibrido":
         run_ufw(["--force", "reset"])
         run_ufw(["default", "deny", "incoming"])
         run_ufw(["default", "allow", "outgoing"])
-        for porta in cfg["PORTAS_HIBRIDO"].split():
+        for porta in cfg["PORTAS_HIBRIDO"]:
             run_ufw(["allow", porta])
         run_ufw(["--force", "enable"])
-        with open(ESTADO_FILE, "w", encoding="utf-8") as f:
-            f.write("hibrido\n")
-        print(f"[*] Firewall: MODO HÍBRIDO ativado ({cfg['PORTAS_HIBRIDO']}).")
+        escrever_estado_seguro("hibrido")
+        print(f"[*] Firewall: MODO HÍBRIDO ativado ({' '.join(cfg['PORTAS_HIBRIDO'])}).")
 
     elif modo == "teste":
         run_ufw(["disable"])
-        with open(ESTADO_FILE, "w", encoding="utf-8") as f:
-            f.write("teste\n")
+        escrever_estado_seguro("teste")
         print("[!] Firewall: MODO TESTE ativado (desligada).")
 
     elif modo == "status":
-        subprocess.run(["ufw", "status", "verbose"])
-
+        subprocess.run([UFW_BIN, "status", "verbose"], check=False)
 
 class FirewallTrayApp:
     def __init__(self):
@@ -154,18 +187,20 @@ class FirewallTrayApp:
         caminho = SONS.get(modo)
         if not caminho or not os.path.exists(caminho):
             return
-        if shutil.which("paplay"):
-            subprocess.Popen(["paplay", caminho], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        elif shutil.which("play"):
-            subprocess.Popen(["play", "-q", caminho], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists("/usr/bin/paplay"):
+            subprocess.Popen(["/usr/bin/paplay", caminho], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif os.path.exists("/usr/bin/play"):
+            subprocess.Popen(["/usr/bin/play", "-q", caminho], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def notificar(self, titulo, mensagem, icone, urgencia="normal"):
-        if shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", "-u", urgencia, "-i", icone, titulo, mensagem])
+        if os.path.exists("/usr/bin/notify-send"):
+            subprocess.Popen(["/usr/bin/notify-send", "-u", urgencia, "-i", icone, titulo, mensagem])
 
     def mudar_modo(self, modo):
+        if modo not in ("seguro", "hibrido", "teste"):
+            return
         self.cancelar_timer()
-        subprocess.run(["sudo", "/usr/local/bin/ufw-tray", "--apply", modo], check=False)
+        subprocess.run(["/usr/bin/sudo", "/usr/local/bin/ufw-tray", "--apply", modo], check=False)
 
         cfg = ler_config()
         if modo == "teste" and cfg["TEMPO_TESTE_MIN"] > 0:
@@ -182,6 +217,7 @@ class FirewallTrayApp:
 
     def atualizar_interface(self, modo, notificar=True):
         cfg = ler_config()
+        portas_str = " ".join(cfg["PORTAS_HIBRIDO"]) if cfg["PORTAS_HIBRIDO"] else "Nenhuma"
 
         if modo == "seguro":
             self.indicator.set_icon_full("security-high", "Modo Seguro")
@@ -194,9 +230,9 @@ class FirewallTrayApp:
         elif modo == "hibrido":
             self.indicator.set_icon_full("security-medium", "Modo Híbrido")
             self.indicator.set_label(" HÍBRIDO", "")
-            self.item_status.set_label(f"Estado Atual: ⚡ HÍBRIDO ({cfg['PORTAS_HIBRIDO']})")
+            self.item_status.set_label(f"Estado Atual: ⚡ HÍBRIDO ({portas_str})")
             if notificar:
-                self.notificar("⚡ Firewall: MODO HÍBRIDO", f"Portas abertas: {cfg['PORTAS_HIBRIDO']}", "security-medium", "normal")
+                self.notificar("⚡ Firewall: MODO HÍBRIDO", f"Portas abertas: {portas_str}", "security-medium", "normal")
                 self.tocar_som("hibrido")
 
         elif modo == "teste":
@@ -215,22 +251,18 @@ class FirewallTrayApp:
                 self.tocar_som("teste")
 
     def abrir_config(self, _):
-        terminais = ["x-terminal-emulator", "xfce4-terminal", "gnome-terminal", "konsole", "mate-terminal"]
+        terminais = [
+            "/usr/bin/x-terminal-emulator",
+            "/usr/bin/xfce4-terminal",
+            "/usr/bin/gnome-terminal",
+            "/usr/bin/konsole",
+            "/usr/bin/mate-terminal",
+        ]
         for term in terminais:
-            if shutil.which(term):
-                subprocess.Popen([term, "-e", f"sudo nano {CONF_FILE}"])
+            if os.path.exists(term):
+                subprocess.Popen([term, "-e", f"/usr/bin/sudo /usr/bin/nano {CONF_FILE}"])
                 return
 
     def sair(self, _):
         self.cancelar_timer()
-        Gtk.main_quit()
 
-
-if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--apply":
-        aplicar_ufw_root(sys.argv[2])
-    elif len(sys.argv) == 2 and sys.argv[1] in ("seguro", "hibrido", "teste", "status"):
-        aplicar_ufw_root(sys.argv[1])
-    else:
-        app = FirewallTrayApp()
-        Gtk.main()
