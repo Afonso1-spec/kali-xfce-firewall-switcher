@@ -1,5 +1,7 @@
 # 🛡️ Kali XFCE Firewall Switcher (UFW Visual Toggle)
 
+![Kali XFCE Firewall Switcher Preview](assets/preview.png)
+
 [Português](#-português) | [English](#-english)
 
 ---
