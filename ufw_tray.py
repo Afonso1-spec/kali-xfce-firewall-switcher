@@ -266,3 +266,13 @@ class FirewallTrayApp:
     def sair(self, _):
         self.cancelar_timer()
 
+        Gtk.main_quit()
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--apply" and sys.argv[2] in ("seguro", "hibrido", "teste"):
+        aplicar_ufw_root(sys.argv[2])
+    elif len(sys.argv) == 2 and sys.argv[1] in ("seguro", "hibrido", "teste", "status"):
+        aplicar_ufw_root(sys.argv[1])
+    else:
+        app = FirewallTrayApp()
+        Gtk.main()
