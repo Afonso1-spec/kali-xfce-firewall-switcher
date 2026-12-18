@@ -15,8 +15,12 @@ echo "===================================================="
 echo "[1/6] A instalar dependências (ufw, libnotify, sons)..."
 apt update -qq && apt install -y ufw libnotify-bin sound-theme-freedesktop sox libsox-fmt-all > /dev/null
 
-echo "[2/6] A criar ficheiro de configuração (/etc/modo-fw.conf)..."
-cat << 'CONF' > /etc/modo-fw.conf
+echo "[2/6] A criar diretório de estado (/var/lib/modo-fw) e configuração..."
+mkdir -p /var/lib/modo-fw
+chmod 755 /var/lib/modo-fw
+
+if [ ! -f /etc/modo-fw.conf ]; then
+  cat << 'CONF' > /etc/modo-fw.conf
 # Portas abertas no Modo Híbrido (separadas por espaço)
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
 
@@ -24,6 +28,7 @@ PORTAS_HIBRIDO="4444/tcp 8080/tcp"
 # Define como 0 para desativar o temporizador.
 TEMPO_TESTE_MIN=30
 CONF
+fi
 
 echo "[3/6] A criar o script principal (/usr/local/bin/modo-fw)..."
 cat << 'SCRIPT' > /usr/local/bin/modo-fw
@@ -37,6 +42,9 @@ fi
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
 TEMPO_TESTE_MIN=30
 [ -f /etc/modo-fw.conf ] && source /etc/modo-fw.conf
+
+ESTADO_FILE="/var/lib/modo-fw/estado"
+mkdir -p /var/lib/modo-fw
 
 cancelar_timer() {
   if [ -f /tmp/fw-timer.pid ]; then
@@ -53,7 +61,7 @@ case "$1" in
     ufw default deny incoming > /dev/null
     ufw default allow outgoing > /dev/null
     ufw --force enable > /dev/null
-    echo "seguro" > /tmp/fw-estado
+    echo "seguro" > "$ESTADO_FILE"
     echo "[+] Firewall: MODO SEGURO (Tudo bloqueado)."
     ;;
 
@@ -66,14 +74,14 @@ case "$1" in
       ufw allow "$PORTA" > /dev/null
     done
     ufw --force enable > /dev/null
-    echo "hibrido" > /tmp/fw-estado
+    echo "hibrido" > "$ESTADO_FILE"
     echo "[*] Firewall: MODO HÍBRIDO (Portas abertas: $PORTAS_HIBRIDO)."
     ;;
     
   teste)
     cancelar_timer
     ufw disable > /dev/null
-    echo "teste" > /tmp/fw-estado
+    echo "teste" > "$ESTADO_FILE"
     echo "[!] Firewall: MODO TESTE (Totalmente desativada)."
 
     if [ "$TEMPO_TESTE_MIN" -gt 0 ] 2>/dev/null; then
@@ -81,7 +89,7 @@ case "$1" in
       date -d "+$TEMPO_TESTE_MIN minutes" +"%H:%M" > /tmp/fw-expira
       (
         sleep "$SEGUNDOS"
-        if [ "$(cat /tmp/fw-estado 2>/dev/null)" = "teste" ]; then
+        if [ "$(cat "$ESTADO_FILE" 2>/dev/null)" = "teste" ]; then
           /usr/local/bin/modo-fw seguro > /dev/null
           USUARIO_ATIVO=$(who | awk '{print $1}' | head -n 1)
           if [ -n "$USUARIO_ATIVO" ]; then
@@ -119,8 +127,10 @@ cat << 'IND' > /usr/local/bin/fw-indicador
 PORTAS_HIBRIDO="4444/tcp 8080/tcp"
 [ -f /etc/modo-fw.conf ] && source /etc/modo-fw.conf
 
-if [ -f /tmp/fw-estado ]; then
-  ESTADO=$(cat /tmp/fw-estado)
+ESTADO_FILE="/var/lib/modo-fw/estado"
+
+if [ -f "$ESTADO_FILE" ]; then
+  ESTADO=$(cat "$ESTADO_FILE")
 elif grep -q "ENABLED=yes" /etc/ufw/ufw.conf 2>/dev/null; then
   ESTADO="seguro"
 else
@@ -159,6 +169,7 @@ PORTAS_HIBRIDO="4444/tcp 8080/tcp"
 TEMPO_TESTE_MIN=30
 [ -f /etc/modo-fw.conf ] && source /etc/modo-fw.conf
 
+ESTADO_FILE="/var/lib/modo-fw/estado"
 SOM_SEGURO="/usr/share/sounds/freedesktop/stereo/complete.oga"
 SOM_HIBRIDO="/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
 SOM_TESTE="/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
@@ -171,8 +182,8 @@ tocar_som() {
   fi
 }
 
-if [ -f /tmp/fw-estado ]; then
-  ESTADO=$(cat /tmp/fw-estado)
+if [ -f "$ESTADO_FILE" ]; then
+  ESTADO=$(cat "$ESTADO_FILE")
 elif grep -q "ENABLED=yes" /etc/ufw/ufw.conf 2>/dev/null; then
   ESTADO="seguro"
 else
@@ -209,9 +220,11 @@ ln -sf /usr/local/bin/modo-fw /usr/bin/modo-fw
 echo "$USUARIO_REAL ALL=(ALL) NOPASSWD: /usr/local/bin/modo-fw" > /etc/sudoers.d/modo-fw
 chmod 0440 /etc/sudoers.d/modo-fw
 
+# Limpa vestígio antigo em /tmp se existir e ativa Modo Seguro
+rm -f /tmp/fw-estado
 /usr/local/bin/modo-fw seguro > /dev/null
 
 echo "===================================================="
 echo " [+] Instalação concluída com sucesso! "
-echo " Edita /etc/modo-fw.conf para portas e temporizador."
+echo " Estado persistente guardado em /var/lib/modo-fw/ "
 echo "===================================================="
