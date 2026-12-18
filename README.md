@@ -1,5 +1,7 @@
 # 🛡️ Kali & Linux UFW Firewall Switcher v2.0 (Python System Tray)
 
+![Preview v2.0](assets/preview-v2.png)
+
 [Português](#-português) | [English](#-english)
 
 ---
