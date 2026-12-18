@@ -28,7 +28,7 @@ chmod +x install.sh uninstall.sh && sudo ./install.sh
 * **Desinstalar:** `sudo ./uninstall.sh`
 
 ### 👤 Autor & Licença
-Desenvolvido por **Malungo André** ([Afonso1-spec](https://github.com)) • [Licença MIT](LICENSE).
+Desenvolvido por **Malungo André** ([Afonso1-spec](https://github.com/Afonso1-spec)) • [Licença MIT](LICENSE).
 
 ---
 
@@ -54,4 +54,4 @@ chmod +x install.sh uninstall.sh && sudo ./install.sh
 * **Uninstall:** `sudo ./uninstall.sh`
 
 ### 👤 Author & License
-Created by **Malungo André** ([Afonso1-spec](https://github.com)) • [MIT License](LICENSE).
+Created by **Malungo André** ([Afonso1-spec](https://github.com/Afonso1-spec)) • [MIT License](LICENSE).
